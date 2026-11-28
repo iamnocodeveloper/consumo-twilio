@@ -28,7 +28,12 @@ ADMIN_USER = os.environ.get("PANEL_ADMIN_USER", "joel")
 ADMIN_PASS = os.environ["PANEL_ADMIN_PASS"]
 CLIENTE_USER = os.environ.get("PANEL_CLIENTE_USER", "cliente2")
 CLIENTE_PASS = os.environ["PANEL_CLIENTE_PASS"]
-MARGEN = float(os.environ.get("MARGEN", "2"))          # 2 = cliente ve el doble
+IVA = float(os.environ.get("IVA", "0.16"))              # 16% de impuesto al pago
+SALIDA_DIVISAS = float(os.environ.get("SALIDA_DIVISAS", "0.03"))  # 3% por salida de divisas
+MARGEN = float(os.environ.get("MARGEN", "2"))           # 2 = se cobra el doble del desembolso real
+# Lo que entra a Twilio cuesta (1 + IVA + salida). Y sobre ese desembolso se aplica el margen.
+FACTOR_COSTO = round(1 + IVA + SALIDA_DIVISAS, 4)
+FACTOR_VENTA = round(FACTOR_COSTO * MARGEN, 4)          # 20 -> 47.60 al cliente
 TZ_EC = timezone(timedelta(hours=-5))
 
 # Las 5 subcuentas del Cliente 2 (cada una con su par de números)
@@ -131,7 +136,7 @@ def recolectar():
             else:
                 parte = 1 / len(volumenes) if volumenes else 0
             v["costo"] = round(costo * parte, 4)
-            v["costo_mostrado"] = round(v["costo"] * MARGEN, 2)
+            v["costo_mostrado"] = round(v["costo"] * FACTOR_VENTA, 2)
             v["subcuenta"] = nombre
             g["numeros"].append(v)
         g["costo"] += costo
@@ -140,18 +145,30 @@ def recolectar():
 
     for clave, g in grupos.items():
         g["costo"] = round(g["costo"], 2)
-        g["costo_mostrado"] = round(g["costo"] * MARGEN, 2)
+        g["costo_mostrado"] = round(g["costo"] * FACTOR_VENTA, 2)
         g["numeros"].sort(key=lambda x: -x["costo"])
         g["subcuentas"].sort(key=lambda x: -x["costo"])
 
     saldo = {"cliente2": 0.0, "capi": 0.0}
+    tanque = {"cliente2": {"twilio": 0.0, "iva": 0.0, "salida": 0.0, "desembolso": 0.0},
+              "capi": {"twilio": 0.0, "iva": 0.0, "salida": 0.0, "desembolso": 0.0}}
     for r in leer_recargas():
-        saldo[r.get("grupo", "capi")] += float(r.get("mostrado") or 0)
+        k = r.get("grupo", "capi")
+        saldo[k] += float(r.get("mostrado") or 0)
+        t = tanque.setdefault(k, {"twilio": 0.0, "iva": 0.0, "salida": 0.0, "desembolso": 0.0})
+        t["twilio"] += float(r.get("real") or 0)
+        t["iva"] += float(r.get("iva") or 0)
+        t["salida"] += float(r.get("salida") or 0)
+        t["desembolso"] += float(r.get("desembolso") or round(float(r.get("real") or 0) * FACTOR_COSTO, 2))
     for clave, g in grupos.items():
         g["saldo_cargado"] = round(saldo[clave], 2)
         g["saldo_restante"] = round(saldo[clave] - g["costo_mostrado"], 2)
+        g["tanque"] = {k: round(v, 2) for k, v in tanque[clave].items()}
+        g["margen_usd"] = round(g["costo_mostrado"] - g["tanque"]["desembolso"], 2)
 
     return {"generado": hoy.strftime("%Y-%m-%d %H:%M"), "margen": MARGEN,
+            "factor_venta": FACTOR_VENTA, "factor_costo": FACTOR_COSTO,
+            "iva": IVA, "salida": SALIDA_DIVISAS,
             "desde": ini.date().isoformat(), "grupos": grupos}
 
 
@@ -217,6 +234,12 @@ a{color:#5f8dff}
   <div class="card"><span>Cargado</span><b>${{ '%.2f'|format(g.saldo_cargado) }}</b></div>
   <div class="card"><span>Mensajes</span><b>{{ '{:,}'.format(g.mensajes) }}</b></div>
 </div>
+<h3 style="font-size:15px;margin:0 0 8px;color:#8b93a7">Tanque Twilio</h3>
+<div class="cards">
+  <div class="card"><span>Comprado a Twilio</span><b style="font-size:20px">${{ '%.2f'|format(g.tanque.twilio) }}</b></div>
+  <div class="card"><span>Impuestos (16% + 3%)</span><b style="font-size:20px">${{ '%.2f'|format(g.tanque.iva + g.tanque.salida) }}</b></div>
+  {% if session.rol=='admin' %}<div class="card"><span>Te costó</span><b style="font-size:20px">${{ '%.2f'|format(g.tanque.desembolso) }}</b></div>{% endif %}
+</div>
 <table><tr><th>Número</th><th>Línea</th><th>Mensajes</th><th>Consumo</th><th></th></tr>
 {% for n in g.numeros %}<tr><td>{{ n.numero }}</td><td>{{ n.subcuenta }}</td>
 <td>{{ '{:,}'.format(n.enviados) }}{% if n.fallidos %} <span class="bad">({{ n.fallidos }} fallidos)</span>{% endif %}</td>
@@ -242,17 +265,22 @@ a{color:#5f8dff}</style>
 {% for k,g in d.grupos.items() %}<tr><td>{{ g.nombre }}</td><td>${{ '%.2f'|format(g.costo) }}</td>
 <td>${{ '%.2f'|format(g.costo_mostrado) }}</td><td>${{ '%.2f'|format(g.saldo_cargado) }}</td>
 <td>${{ '%.2f'|format(g.saldo_restante) }}</td><td>${{ '%.2f'|format(g.costo * (d.margen-1)) }}</td></tr>{% endfor %}</table>
+<h3>Subcuentas</h3>
+<table><tr><th>Subcuenta</th><th>Grupo</th><th>Costo real</th><th>Mensajes</th></tr>
+{% for k,g in d.grupos.items() %}{% for sc in g.subcuentas %}<tr><td>{{ sc.nombre }}</td>
+<td>{{ g.nombre }}</td><td>${{ '%.4f'|format(sc.costo) }}</td><td>{{ '{:,}'.format(sc.mensajes) }}</td></tr>{% endfor %}{% endfor %}</table>
 <h3>Registrar recarga</h3>
 <form method="post" action="/recarga">
 <select name="grupo"><option value="cliente2">Cliente 2</option><option value="capi">Capi</option></select>
-<input name="real" placeholder="USD reales puestos en Twilio" type="number" step="0.01" required>
+<input name="real" placeholder="USD que entran a Twilio" type="number" step="0.01" required>
 <input name="nota" placeholder="nota (opcional)">
 <button>Guardar</button></form>
-<p style="color:#8b93a7;font-size:13px">Regla: lo que recarga el cliente es lo real; el panel le muestra el doble.</p>
+<p style="color:#8b93a7;font-size:13px">Fórmula: lo que entra a Twilio se multiplica por 1.19 (16% IVA + 3% salida de divisas) y ese desembolso se cobra al doble. Ejemplo: 20 a Twilio → 23.80 de costo → 47.60 al cliente.</p>
 <h3>Historial</h3>
-<table><tr><th>Fecha</th><th>Grupo</th><th>Real</th><th>Mostrado</th><th>Nota</th></tr>
+<table><tr><th>Fecha</th><th>Grupo</th><th>A Twilio</th><th>IVA</th><th>Salida</th><th>Te costó</th><th>Al cliente</th><th>Nota</th></tr>
 {% for r in recargas %}<tr><td>{{ r.fecha }}</td><td>{{ r.grupo }}</td><td>${{ '%.2f'|format(r.real) }}</td>
-<td>${{ '%.2f'|format(r.mostrado) }}</td><td>{{ r.nota }}</td></tr>{% endfor %}</table>
+<td>${{ '%.2f'|format(r.iva or 0) }}</td><td>${{ '%.2f'|format(r.salida or 0) }}</td>
+<td>${{ '%.2f'|format(r.desembolso or r.real) }}</td><td>${{ '%.2f'|format(r.mostrado) }}</td><td>{{ r.nota }}</td></tr>{% endfor %}</table>
 </html>"""
 
 
@@ -300,9 +328,13 @@ def admin():
 def recarga():
     real = float(request.form["real"])
     lista = leer_recargas()
+    iva = round(real * IVA, 2)
+    salida = round(real * SALIDA_DIVISAS, 2)
+    desembolso = round(real + iva + salida, 2)
     lista.append({"fecha": datetime.now(TZ_EC).strftime("%Y-%m-%d %H:%M"),
                   "grupo": request.form["grupo"], "real": real,
-                  "mostrado": round(real * MARGEN, 2),
+                  "iva": iva, "salida": salida, "desembolso": desembolso,
+                  "mostrado": round(desembolso * MARGEN, 2),
                   "nota": request.form.get("nota", "")})
     guardar_recargas(lista)
     datos(force=True)
