@@ -132,7 +132,10 @@ def recolectar():
     recargas_prev = leer_recargas()
     base_sid = {}
     if recargas_prev:
-        base_sid = recargas_prev[-1].get("base_sids") or {}
+        for r in recargas_prev:
+            if r.get("base_sids"):
+                base_sid = r["base_sids"]
+                break
 
     for c in api("https://api.twilio.com/2010-04-01/Accounts.json?PageSize=100").get("accounts", []):
         csid, nombre = c["sid"], (c.get("friendly_name") or "sin nombre")
@@ -180,12 +183,17 @@ def recolectar():
         parte = (g["costo_mes"] / consumo_total) if consumo_total else 0
         g["parte_consumo_pct"] = round(100 * parte, 2)
         g["a_cobrar"] = tanque(g["costo_mes"], g["grupo"])["precio_cliente"] if g["costo_mes"] else 0.0
+    try:
+        saldo_twilio = float(api("https://api.twilio.com/2010-04-01/Accounts/%s/Balance.json" % SID)["balance"])
+    except Exception:
+        saldo_twilio = None
+
     caja = {
         "cargado_a_twilio": cargado,
         "impuestos_de_esa_carga": {"iva": desp["iva"], "salida": desp["salida_divisas"]} if desp else {"iva": 0, "salida": 0},
         "te_costo_la_carga": desp["te_cuesta"] if desp else 0.0,
         "consumo_total": consumo_total,
-        "saldo_real_en_twilio": round(cargado - consumo_total, 2),
+        "saldo_real_en_twilio": saldo_twilio if saldo_twilio is not None else round(cargado - consumo_total, 2),
         "total_a_cobrar": round(sum(g["a_cobrar"] for g in grupos.values()), 2),
         "recargas": len(recargas),
         "reparto": "el consumo de cada grupo sale de sus subcuentas; los impuestos se recuperan en el precio",
