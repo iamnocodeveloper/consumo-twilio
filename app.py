@@ -129,12 +129,18 @@ def recolectar():
               "cliente2": {"grupo": "cliente2", "nombre": "Cliente 2", "subcuentas": [],
                            "numeros": [], "costo_mes": 0.0, "mensajes": 0}}
 
+    recargas_prev = leer_recargas()
+    base_sid = {}
+    if recargas_prev:
+        base_sid = recargas_prev[-1].get("base_sids") or {}
+
     for c in api("https://api.twilio.com/2010-04-01/Accounts.json?PageSize=100").get("accounts", []):
         csid, nombre = c["sid"], (c.get("friendly_name") or "sin nombre")
         g = grupos["cliente2" if nombre in CLIENTE2 else "capi"]
         uso = api("https://api.twilio.com/2010-04-01/Accounts/%s/Usage/Records/Monthly.json"
                   "?StartDate=%s&PageSize=100" % (csid, ini.date().isoformat())).get("usage_records", [])
         costo = round(sum(float(u.get("price") or 0) for u in uso), 4)
+        costo = round(max(0.0, costo - float(base_sid.get(csid, 0) or 0)), 4)
         msgs = sum(int(float(u.get("count") or 0)) for u in uso
                    if u.get("category") in ("channels-messaging",
                                             "channels-whatsapp-template-marketing", "sms", "mms"))
@@ -265,9 +271,17 @@ def api_recarga():
     monto = float(cuerpo.get("monto", 0) or 0)
     if monto <= 0:
         return jsonify({"error": "monto inválido"}), 400
+    # congelar el consumo acumulado de cada subcuenta: lo que venga después es lo que se cobra
+    base_sids = {}
+    for c in api("https://api.twilio.com/2010-04-01/Accounts.json?PageSize=100").get("accounts", []):
+        inicio = datetime.now(timezone.utc).astimezone(TZ_EC).replace(day=1, hour=0, minute=0,
+                                                                    second=0, microsecond=0)
+        uso = api("https://api.twilio.com/2010-04-01/Accounts/%s/Usage/Records/Monthly.json"
+                  "?StartDate=%s&PageSize=100" % (c["sid"], inicio.date().isoformat())).get("usage_records", [])
+        base_sids[c["sid"]] = round(sum(float(u.get("price") or 0) for u in uso), 4)
     lista = leer_recargas()
     lista.append({"fecha": datetime.now(TZ_EC).strftime("%Y-%m-%d %H:%M"),
-                  "monto": monto, "nota": cuerpo.get("nota", "")})
+                  "monto": monto, "nota": cuerpo.get("nota", ""), "base_sids": base_sids})
     guardar_recargas(lista)
     _cache["t"] = 0.0
     return jsonify({"ok": True, "cargado_a_twilio": round(sum(float(r["monto"]) for r in lista), 2)})
