@@ -36,10 +36,28 @@ IVA = float(os.environ.get("IVA", "0.16"))                  # impuesto al pago
 SALIDA = float(os.environ.get("SALIDA", "0.03"))            # salida de divisas
 MARGEN = float(os.environ.get("MARGEN", "2"))               # piso: el doble del saldo
 EXTRA_MAX = float(os.environ.get("EXTRA_MAX", "0.15"))      # extra variable arriba del piso
-API_KEY = os.environ.get("API_KEY", "")
+API_KEY = os.environ.get("API_KEY", "")          # protege las lecturas (opcional)
+WRITE_KEY = os.environ.get("WRITE_KEY", "")      # obligatoria para registrar recargas
 TZ_EC = timezone(timedelta(hours=-5))
 
 CLIENTE2 = {"waha1.2", "waha1.1", "waha.1", "waha8x", "waha106"}
+
+
+def ruta_recargas():
+    return os.path.join(DATA, "recargas.json")
+
+
+def leer_recargas():
+    try:
+        return json.load(open(ruta_recargas()))
+    except Exception:
+        return []
+
+
+def guardar_recargas(lista):
+    tmp = ruta_recargas() + ".tmp"
+    json.dump(lista, open(tmp, "w"), ensure_ascii=False, indent=2)
+    os.replace(tmp, ruta_recargas())
 
 app = Flask(__name__)
 _cache = {"t": 0.0, "d": None}
@@ -146,7 +164,27 @@ def recolectar():
         g["numeros"].sort(key=lambda x: -x["costo_mes"])
         g["subcuentas"].sort(key=lambda x: -x["costo_mes"])
         g["tanque_sobre_consumo"] = tanque(g["costo_mes"], g["grupo"]) if g["costo_mes"] else None
-    return {"actualizado": ahora.strftime("%Y-%m-%d %H:%M"), "desde": ini.date().isoformat(),
+    # ---- caja compartida: una sola recarga en Twilio sirve para todos ----
+    recargas = leer_recargas()
+    cargado = round(sum(float(r.get("monto") or 0) for r in recargas), 2)
+    desp = tanque(cargado) if cargado else None
+    consumo_total = round(sum(g["costo_mes"] for g in grupos.values()), 2)
+    for g in grupos.values():
+        parte = (g["costo_mes"] / consumo_total) if consumo_total else 0
+        g["parte_consumo_pct"] = round(100 * parte, 2)
+        g["a_cobrar"] = tanque(g["costo_mes"], g["grupo"])["precio_cliente"] if g["costo_mes"] else 0.0
+    caja = {
+        "cargado_a_twilio": cargado,
+        "impuestos_de_esa_carga": {"iva": desp["iva"], "salida": desp["salida"]} if desp else {"iva": 0, "salida": 0},
+        "te_costo_la_carga": desp["te_cuesta"] if desp else 0.0,
+        "consumo_total": consumo_total,
+        "saldo_real_en_twilio": round(cargado - consumo_total, 2),
+        "total_a_cobrar": round(sum(g["a_cobrar"] for g in grupos.values()), 2),
+        "recargas": len(recargas),
+        "reparto": "el consumo de cada grupo sale de sus subcuentas; los impuestos se recuperan en el precio",
+    }
+
+    return {"caja": caja, "actualizado": ahora.strftime("%Y-%m-%d %H:%M"), "desde": ini.date().isoformat(),
             "regla": {"iva": IVA, "salida_divisas": SALIDA, "margen_piso": MARGEN,
                       "extra_max": EXTRA_MAX},
             "grupos": grupos}
@@ -166,6 +204,14 @@ def autorizado():
     return request.args.get("key") == API_KEY or request.headers.get("X-Api-Key") == API_KEY
 
 
+def autorizado_escritura():
+    if not WRITE_KEY:
+        return False
+    return (request.args.get("key") == WRITE_KEY
+            or request.headers.get("X-Api-Key") == WRITE_KEY
+            or request.headers.get("X-Write-Key") == WRITE_KEY)
+
+
 @app.route("/health")
 def health():
     return jsonify({"ok": True})
@@ -174,7 +220,8 @@ def health():
 @app.route("/")
 def raiz():
     return jsonify({"api": "consumo twilio", "endpoints":
-                    ["/api/grupos", "/api/grupo/capi", "/api/grupo/cliente2", "/api/tanque?monto=50"]})
+                    ["/api/caja", "/api/grupos", "/api/grupo/capi", "/api/grupo/cliente2",
+                     "/api/tanque?monto=50", "/api/recarga (POST)", "/api/recargas"]})
 
 
 @app.route("/api/grupos")
@@ -196,6 +243,41 @@ def grupo(nombre):
     if monto:
         salida["simulacion"] = tanque(monto)
     return jsonify(salida)
+
+
+@app.route("/api/caja")
+def api_caja():
+    if not autorizado():
+        return jsonify({"error": "no autorizado"}), 401
+    d = datos(force=request.args.get("force") == "1")
+    return jsonify({"caja": d["caja"],
+                    "grupos": {k: {"nombre": g["nombre"], "consumo_mes": g["costo_mes"],
+                                   "parte_pct": g["parte_consumo_pct"],
+                                   "a_cobrar": g["a_cobrar"]} for k, g in d["grupos"].items()},
+                    "actualizado": d["actualizado"], "desde": d["desde"]})
+
+
+@app.route("/api/recarga", methods=["POST"])
+def api_recarga():
+    if not autorizado_escritura():
+        return jsonify({"error": "no autorizado"}), 401
+    cuerpo = request.get_json(silent=True) or request.form
+    monto = float(cuerpo.get("monto", 0) or 0)
+    if monto <= 0:
+        return jsonify({"error": "monto inválido"}), 400
+    lista = leer_recargas()
+    lista.append({"fecha": datetime.now(TZ_EC).strftime("%Y-%m-%d %H:%M"),
+                  "monto": monto, "nota": cuerpo.get("nota", "")})
+    guardar_recargas(lista)
+    _cache["t"] = 0.0
+    return jsonify({"ok": True, "cargado_a_twilio": round(sum(float(r["monto"]) for r in lista), 2)})
+
+
+@app.route("/api/recargas")
+def api_recargas():
+    if not autorizado():
+        return jsonify({"error": "no autorizado"}), 401
+    return jsonify({"recargas": leer_recargas()})
 
 
 @app.route("/api/tanque")
