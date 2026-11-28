@@ -181,7 +181,7 @@ def recolectar():
         g["a_cobrar"] = tanque(g["costo_mes"], g["grupo"])["precio_cliente"] if g["costo_mes"] else 0.0
     caja = {
         "cargado_a_twilio": cargado,
-        "impuestos_de_esa_carga": {"iva": desp["iva"], "salida": desp["salida"]} if desp else {"iva": 0, "salida": 0},
+        "impuestos_de_esa_carga": {"iva": desp["iva"], "salida": desp["salida_divisas"]} if desp else {"iva": 0, "salida": 0},
         "te_costo_la_carga": desp["te_cuesta"] if desp else 0.0,
         "consumo_total": consumo_total,
         "saldo_real_en_twilio": round(cargado - consumo_total, 2),
