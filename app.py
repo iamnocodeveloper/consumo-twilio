@@ -158,6 +158,7 @@ def recolectar():
         for v in vols:
             parte = (v["enviados"] / total_env) if total_env else (1 / len(vols) if vols else 0)
             v["costo_mes"] = round(costo * parte, 4)
+            v["costo_pagar"] = round(v["costo_mes"] * MARGEN, 2) if v["costo_mes"] else 0.0
             v["subcuenta"] = nombre
             g["numeros"].append(v)
         g["costo_mes"] += costo
@@ -226,15 +227,17 @@ def health():
 @app.route("/")
 def raiz():
     return jsonify({"api": "consumo twilio", "endpoints":
-                    ["/api/caja", "/api/grupos", "/api/grupo/capi", "/api/grupo/cliente2",
-                     "/api/tanque?monto=50", "/api/recarga (POST)", "/api/recargas"]})
+                    ["/api/grupos", "/api/grupo/capi", "/api/grupo/cliente2",
+                     "/api/tanque?monto=50"]})
 
 
 @app.route("/api/grupos")
 def grupos():
     if not autorizado():
         return jsonify({"error": "no autorizado"}), 401
-    return jsonify(datos())
+    d = datos()
+    return jsonify({"actualizado": d["actualizado"],
+                    "grupos": {k: vista_publica(g) for k, g in d["grupos"].items()}})
 
 
 @app.route("/api/grupo/<nombre>")
@@ -244,16 +247,25 @@ def grupo(nombre):
     d = datos(force=request.args.get("force") == "1")
     if nombre not in d["grupos"]:
         return jsonify({"error": "grupo desconocido", "validos": list(d["grupos"])}), 404
-    salida = dict(d["grupos"][nombre])
+    salida = vista_publica(d["grupos"][nombre])
     monto = request.args.get("monto")
     if monto:
         salida["simulacion"] = tanque(monto)
     return jsonify(salida)
 
 
+def vista_publica(g):
+    """Lo que puede ver el cliente: su consumo y lo que le toca pagar. Nada de la caja."""
+    return {"grupo": g["grupo"], "nombre": g["nombre"], "mensajes": g["mensajes"],
+            "consumo_a_pagar": g["a_cobrar"],
+            "numeros": [{"numero": n["numero"], "mensajes": n["enviados"],
+                         "fallidos": n["fallidos"], "consumo_a_pagar": n["costo_pagar"]}
+                        for n in g["numeros"]]}
+
+
 @app.route("/api/caja")
 def api_caja():
-    if not autorizado():
+    if not autorizado_escritura():   # la caja es interna: solo con la clave de escritura
         return jsonify({"error": "no autorizado"}), 401
     d = datos(force=request.args.get("force") == "1")
     return jsonify({"caja": d["caja"],
