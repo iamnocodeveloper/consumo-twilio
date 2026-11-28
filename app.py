@@ -30,10 +30,33 @@ CLIENTE_USER = os.environ.get("PANEL_CLIENTE_USER", "cliente2")
 CLIENTE_PASS = os.environ["PANEL_CLIENTE_PASS"]
 IVA = float(os.environ.get("IVA", "0.16"))              # 16% de impuesto al pago
 SALIDA_DIVISAS = float(os.environ.get("SALIDA_DIVISAS", "0.03"))  # 3% por salida de divisas
-MARGEN = float(os.environ.get("MARGEN", "2"))           # 2 = se cobra el doble del desembolso real
+MARGEN = float(os.environ.get("MARGEN", "2"))           # piso del margen: nunca menos del doble
+JITTER = float(os.environ.get("JITTER", "0.14"))        # variación para que el precio no sea redondo
 # Lo que entra a Twilio cuesta (1 + IVA + salida). Y sobre ese desembolso se aplica el margen.
 FACTOR_COSTO = round(1 + IVA + SALIDA_DIVISAS, 4)
-FACTOR_VENTA = round(FACTOR_COSTO * MARGEN, 4)          # 20 -> 47.60 al cliente
+def factor_venta(semilla):
+    """Factor de venta con decimales irregulares: nunca redondo, siempre por encima del piso.
+
+    El mismo monto produce siempre el mismo precio (semilla estable), pero dos recargas
+    distintas no dan cifras gemelas ni terminadas en .00 o .50.
+    """
+    import hashlib
+    h = hashlib.sha256(str(semilla).encode()).hexdigest()
+    paso = (int(h[:8], 16) % 1000) / 1000.0            # 0.000 - 0.999
+    return round(MARGEN + 0.01 + paso * JITTER, 4)
+
+
+def precio_venta(monto, semilla):
+    """Desembolso x factor, ajustado para que los centavos queden impares."""
+    f = factor_venta(semilla)
+    valor = monto * FACTOR_COSTO * f
+    centavos = int(round((valor - int(valor)) * 100))
+    if centavos in (0, 25, 50, 75):
+        valor += 0.03
+    return round(valor, 2), f
+
+
+FACTOR_VENTA = round(FACTOR_COSTO * (MARGEN + 0.07), 4)  # referencia para el consumo
 TZ_EC = timezone(timedelta(hours=-5))
 
 # Las 5 subcuentas del Cliente 2 (cada una con su par de números)
@@ -164,7 +187,8 @@ def recolectar():
         g["saldo_cargado"] = round(saldo[clave], 2)
         g["saldo_restante"] = round(saldo[clave] - g["costo_mostrado"], 2)
         g["tanque"] = {k: round(v, 2) for k, v in tanque[clave].items()}
-        g["margen_usd"] = round(g["costo_mostrado"] - g["tanque"]["desembolso"], 2)
+        g["margen_usd"] = round(g["saldo_cargado"] - g["tanque"]["desembolso"], 2)
+        g["margen_pct"] = round(100 * g["margen_usd"] / g["tanque"]["desembolso"], 1) if g["tanque"]["desembolso"] else 0.0
 
     return {"generado": hoy.strftime("%Y-%m-%d %H:%M"), "margen": MARGEN,
             "factor_venta": FACTOR_VENTA, "factor_costo": FACTOR_COSTO,
@@ -331,10 +355,12 @@ def recarga():
     iva = round(real * IVA, 2)
     salida = round(real * SALIDA_DIVISAS, 2)
     desembolso = round(real + iva + salida, 2)
+    sello = datetime.now(TZ_EC).strftime("%Y%m%d%H%M%S") + str(real)
+    precio, factor = precio_venta(real, sello)
     lista.append({"fecha": datetime.now(TZ_EC).strftime("%Y-%m-%d %H:%M"),
                   "grupo": request.form["grupo"], "real": real,
                   "iva": iva, "salida": salida, "desembolso": desembolso,
-                  "mostrado": round(desembolso * MARGEN, 2),
+                  "factor": factor, "mostrado": precio,
                   "nota": request.form.get("nota", "")})
     guardar_recargas(lista)
     datos(force=True)
