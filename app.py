@@ -299,6 +299,21 @@ def api_recarga():
     return jsonify({"ok": True, "cargado_a_twilio": round(sum(float(r["monto"]) for r in lista), 2)})
 
 
+@app.route("/api/recarga/anular", methods=["POST"])
+def anular_recarga():
+    """Quita la última recarga registrada (corrige un monto mal cargado)."""
+    if not autorizado_escritura():
+        return jsonify({"error": "no autorizado"}), 401
+    lista = leer_recargas()
+    if not lista:
+        return jsonify({"error": "no hay recargas"}), 404
+    quitada = lista.pop()
+    guardar_recargas(lista)
+    _cache["t"] = 0.0
+    return jsonify({"ok": True, "anulada": quitada.get("monto"),
+                    "cargado_a_twilio": round(sum(float(r["monto"]) for r in lista), 2)})
+
+
 @app.route("/api/recargas")
 def api_recargas():
     if not autorizado():
