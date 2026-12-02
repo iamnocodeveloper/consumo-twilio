@@ -176,6 +176,10 @@ def recolectar():
         g["tanque_sobre_consumo"] = tanque(g["costo_mes"], g["grupo"]) if g["costo_mes"] else None
     # ---- caja compartida: una sola recarga en Twilio sirve para todos ----
     recargas = leer_recargas()
+    try:
+        saldo_twilio = float(api("https://api.twilio.com/2010-04-01/Accounts/%s/Balance.json" % SID)["balance"])
+    except Exception:
+        saldo_twilio = None
     cargado = round(sum(float(r.get("monto") or 0) for r in recargas), 2)
     desp = tanque(cargado) if cargado else None
     # Consumo real = lo que falta del saldo cargado (fuente: balance de Twilio)
@@ -188,10 +192,6 @@ def recolectar():
         parte = (g["costo_mes"] / base_uso) if base_uso else 0
         g["parte_consumo_pct"] = round(100 * parte, 2)
         g["a_cobrar"] = tanque(round(consumo_total * parte, 2), g["grupo"])["precio_cliente"] if consumo_total and parte else 0.0
-    try:
-        saldo_twilio = float(api("https://api.twilio.com/2010-04-01/Accounts/%s/Balance.json" % SID)["balance"])
-    except Exception:
-        saldo_twilio = None
 
     caja = {
         "cargado_a_twilio": cargado,
