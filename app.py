@@ -142,8 +142,8 @@ def recolectar():
         g = grupos["cliente2" if nombre in CLIENTE2 else "capi"]
         uso = api("https://api.twilio.com/2010-04-01/Accounts/%s/Usage/Records/Monthly.json"
                   "?StartDate=%s&PageSize=100" % (csid, ini.date().isoformat())).get("usage_records", [])
-        costo = round(sum(float(u.get("price") or 0) for u in uso), 4)
-        costo = round(max(0.0, costo - float(base_sid.get(csid, 0) or 0)), 4)
+        bruto = round(sum(float(u.get("price") or 0) for u in uso), 4)
+        costo = round(max(0.0, bruto - float(base_sid.get(csid, 0) or 0)), 4)
         msgs = sum(int(float(u.get("count") or 0)) for u in uso
                    if u.get("category") in ("channels-messaging",
                                             "channels-whatsapp-template-marketing", "sms", "mms"))
@@ -165,6 +165,7 @@ def recolectar():
             v["subcuenta"] = nombre
             g["numeros"].append(v)
         g["costo_mes"] += costo
+        g["costo_bruto"] = g.get("costo_bruto", 0.0) + bruto
         g["mensajes"] += msgs
         g["subcuentas"].append({"nombre": nombre, "costo_mes": costo, "mensajes": msgs,
                                 "numeros": [v["numero"] for v in vols]})
@@ -188,8 +189,9 @@ def recolectar():
     else:
         consumo_total = round(sum(g["costo_mes"] for g in grupos.values()), 2)
     for g in grupos.values():
-        base_uso = sum(x["costo_mes"] for x in grupos.values())
-        parte = (g["costo_mes"] / base_uso) if base_uso else 0
+        base_uso = sum(x.get("costo_bruto", 0.0) for x in grupos.values()) or sum(x["costo_mes"] for x in grupos.values())
+        propor = g.get("costo_bruto", 0.0) or g["costo_mes"]
+        parte = (propor / base_uso) if base_uso else 0
         g["parte_consumo_pct"] = round(100 * parte, 2)
         g["a_cobrar"] = tanque(round(consumo_total * parte, 2), g["grupo"])["precio_cliente"] if consumo_total and parte else 0.0
 
