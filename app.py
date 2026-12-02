@@ -178,11 +178,16 @@ def recolectar():
     recargas = leer_recargas()
     cargado = round(sum(float(r.get("monto") or 0) for r in recargas), 2)
     desp = tanque(cargado) if cargado else None
-    consumo_total = round(sum(g["costo_mes"] for g in grupos.values()), 2)
+    # Consumo real = lo que falta del saldo cargado (fuente: balance de Twilio)
+    if saldo_twilio is not None and cargado:
+        consumo_total = round(max(0.0, cargado - saldo_twilio), 2)
+    else:
+        consumo_total = round(sum(g["costo_mes"] for g in grupos.values()), 2)
     for g in grupos.values():
-        parte = (g["costo_mes"] / consumo_total) if consumo_total else 0
+        base_uso = sum(x["costo_mes"] for x in grupos.values())
+        parte = (g["costo_mes"] / base_uso) if base_uso else 0
         g["parte_consumo_pct"] = round(100 * parte, 2)
-        g["a_cobrar"] = tanque(g["costo_mes"], g["grupo"])["precio_cliente"] if g["costo_mes"] else 0.0
+        g["a_cobrar"] = tanque(round(consumo_total * parte, 2), g["grupo"])["precio_cliente"] if consumo_total and parte else 0.0
     try:
         saldo_twilio = float(api("https://api.twilio.com/2010-04-01/Accounts/%s/Balance.json" % SID)["balance"])
     except Exception:
